@@ -1,3 +1,4 @@
+import type { ChangeSpec, Line } from "@codemirror/state";
 import {
   defaultKeymap,
   drawSelection,
@@ -87,7 +88,11 @@ const markdownHighlightStyle = HighlightStyle.define([
   { tag: tags.comment, color: "var(--text-faint)", fontStyle: "italic" },
 ]);
 
-function countRunBefore(state, position, character) {
+type InlineType = "bold" | "italic" | "code";
+
+export type FormatType = "bold" | "italic" | "heading" | "link" | "code" | "bullet" | "quote";
+
+function countRunBefore(state: EditorState, position: number, character: string): number {
   let count = 0;
   let index = position - 1;
   while (index >= 0 && state.sliceDoc(index, index + 1) === character) {
@@ -97,7 +102,7 @@ function countRunBefore(state, position, character) {
   return count;
 }
 
-function countRunAfter(state, position, character) {
+function countRunAfter(state: EditorState, position: number, character: string): number {
   let count = 0;
   let index = position;
   const length = state.doc.length;
@@ -108,7 +113,7 @@ function countRunAfter(state, position, character) {
   return count;
 }
 
-function toggleInlineMarker(view, type) {
+function toggleInlineMarker(view: EditorView, type: InlineType) {
   const { state } = view;
   const { from, to } = state.selection.main;
   const hasSelection = from !== to;
@@ -117,10 +122,7 @@ function toggleInlineMarker(view, type) {
 
   if (hasSelection) {
     if (type === "bold") {
-      if (
-        countRunBefore(state, from, "*") >= 2 &&
-        countRunAfter(state, to, "*") >= 2
-      ) {
+      if (countRunBefore(state, from, "*") >= 2 && countRunAfter(state, to, "*") >= 2) {
         removeCount = 2;
       }
     } else if (type === "italic") {
@@ -164,11 +166,11 @@ function toggleInlineMarker(view, type) {
   view.focus();
 }
 
-function getSelectedLines(state) {
+function getSelectedLines(state: EditorState): Line[] {
   const { from, to } = state.selection.main;
   const firstLine = state.doc.lineAt(from);
   const lastLine = state.doc.lineAt(to > from ? to - 1 : to);
-  const lines = [];
+  const lines: Line[] = [];
 
   for (let number = firstLine.number; number <= lastLine.number; number += 1) {
     lines.push(state.doc.line(number));
@@ -177,15 +179,13 @@ function getSelectedLines(state) {
   return lines;
 }
 
-function getBlockTargets(state) {
+function getBlockTargets(state: EditorState): Line[] {
   const selectedLines = getSelectedLines(state);
   const nonEmptyLines = selectedLines.filter((line) => line.text.trim() !== "");
-  return nonEmptyLines.length > 0
-    ? nonEmptyLines
-    : [state.doc.lineAt(state.selection.main.from)];
+  return nonEmptyLines.length > 0 ? nonEmptyLines : [state.doc.lineAt(state.selection.main.from)];
 }
 
-function dispatchLineChanges(view, specs) {
+function dispatchLineChanges(view: EditorView, specs: ChangeSpec[]) {
   if (specs.length === 0) {
     view.focus();
     return;
@@ -200,16 +200,16 @@ function dispatchLineChanges(view, specs) {
   view.focus();
 }
 
-function applyHeading(view) {
+function applyHeading(view: EditorView) {
   const { state } = view;
   const targets = getBlockTargets(state);
   const allH2 = targets.every((line) => /^##\s+/.test(line.text));
-  const specs = [];
+  const specs: ChangeSpec[] = [];
 
   for (const line of targets) {
     const match = line.text.match(/^(#{1,6})\s+/);
 
-    if (allH2) {
+    if (allH2 && match) {
       specs.push({
         from: line.from,
         to: line.from + match[0].length,
@@ -231,13 +231,13 @@ function applyHeading(view) {
   dispatchLineChanges(view, specs);
 }
 
-function applyBulletList(view) {
+function applyBulletList(view: EditorView) {
   const { state } = view;
   const targets = getBlockTargets(state);
   const bulletPattern = /^(\s*)([-*+])\s+/;
   const orderedPattern = /^(\s*)\d+[.)]\s+/;
   const allBulleted = targets.every((line) => bulletPattern.test(line.text));
-  const specs = [];
+  const specs: ChangeSpec[] = [];
 
   for (const line of targets) {
     const bulletMatch = line.text.match(bulletPattern);
@@ -260,7 +260,7 @@ function applyBulletList(view) {
         insert: "- ",
       });
     } else {
-      const indent = line.text.match(/^\s*/)[0].length;
+      const indent = line.text.match(/^\s*/)![0].length;
       specs.push({ from: line.from + indent, to: line.from + indent, insert: "- " });
     }
   }
@@ -268,12 +268,12 @@ function applyBulletList(view) {
   dispatchLineChanges(view, specs);
 }
 
-function applyBlockquote(view) {
+function applyBlockquote(view: EditorView) {
   const { state } = view;
   const targets = getBlockTargets(state);
   const quotePattern = /^>\s?/;
   const allQuoted = targets.every((line) => quotePattern.test(line.text));
-  const specs = [];
+  const specs: ChangeSpec[] = [];
 
   for (const line of targets) {
     const match = line.text.match(quotePattern);
@@ -294,7 +294,7 @@ function applyBlockquote(view) {
   dispatchLineChanges(view, specs);
 }
 
-function applyCode(view) {
+function applyCode(view: EditorView) {
   const { state } = view;
   const { from, to } = state.selection.main;
   const selected = state.sliceDoc(from, to);
@@ -365,7 +365,7 @@ function applyCode(view) {
   view.focus();
 }
 
-function applyLink(view) {
+function applyLink(view: EditorView) {
   const { state } = view;
   const { from, to } = state.selection.main;
   const selected = state.sliceDoc(from, to);
@@ -384,7 +384,7 @@ function applyLink(view) {
   view.focus();
 }
 
-function applyFormatToView(view, type) {
+function applyFormatToView(view: EditorView, type: FormatType): boolean {
   switch (type) {
     case "bold":
       toggleInlineMarker(view, "bold");
@@ -412,23 +412,29 @@ function applyFormatToView(view, type) {
   }
 }
 
-function runFormat(view, type) {
+function runFormat(view: EditorView, type: FormatType): boolean {
   applyFormatToView(view, type);
   return true;
 }
 
 const formattingKeymap = [
-  { key: "Mod-b", run: (view) => runFormat(view, "bold") },
-  { key: "Mod-i", run: (view) => runFormat(view, "italic") },
-  { key: "Mod-k", run: (view) => runFormat(view, "link") },
-  { key: "Mod-e", run: (view) => runFormat(view, "code") },
+  { key: "Mod-b", run: (view: EditorView) => runFormat(view, "bold") },
+  { key: "Mod-i", run: (view: EditorView) => runFormat(view, "italic") },
+  { key: "Mod-k", run: (view: EditorView) => runFormat(view, "link") },
+  { key: "Mod-e", run: (view: EditorView) => runFormat(view, "code") },
 ];
+
+type EditorOptions = {
+  parent?: HTMLElement;
+  initialContent?: string;
+  onChange?: (value: string) => void;
+};
 
 export function createEditor({
   parent,
   initialContent = "",
   onChange = () => {},
-} = {}) {
+}: EditorOptions = {}) {
   if (!parent) {
     throw new Error("Markup editor: a parent element is required.");
   }
@@ -456,7 +462,7 @@ export function createEditor({
     }),
   ];
 
-  function createState(content) {
+  function createState(content: string) {
     return EditorState.create({
       doc: typeof content === "string" ? content : "",
       extensions,
@@ -472,12 +478,12 @@ export function createEditor({
     getContent() {
       return view.state.doc.toString();
     },
-    loadDocument(content) {
+    loadDocument(content: string) {
       view.setState(createState(content));
       view.scrollDOM.scrollTop = 0;
       view.scrollDOM.scrollLeft = 0;
     },
-    applyFormat(type) {
+    applyFormat(type: FormatType) {
       return applyFormatToView(view, type);
     },
     focus() {
@@ -495,3 +501,5 @@ export function createEditor({
     },
   };
 }
+
+export type Editor = ReturnType<typeof createEditor>;
