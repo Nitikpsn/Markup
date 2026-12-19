@@ -98,6 +98,7 @@ let toastTimer: number | undefined;
 let isDirty = false;
 let loadingDocument = false;
 let storageErrorAnnounced = false;
+let themeChosen = false;
 let pendingDeleteId: string | null = null;
 let editor: Editor | null = null;
 let preview: Preview = { render() {} };
@@ -369,6 +370,7 @@ function applyTheme(theme: Theme, { persist = false }: { persist?: boolean } = {
   elements.themeToggle.title = label;
 
   if (persist) {
+    themeChosen = true;
     try {
       saveTheme(currentTheme);
     } catch (error) {
@@ -867,6 +869,12 @@ function bindEvents() {
 
   mobileQuery.addEventListener("change", handleLayoutChange);
 
+  darkQuery.addEventListener("change", (event) => {
+    if (!themeChosen) {
+      applyTheme(event.matches ? "dark" : "light");
+    }
+  });
+
   window.setInterval(() => {
     if (!document.hidden) {
       refreshRelativeTimes();
@@ -890,7 +898,9 @@ function initialize() {
 
   const active = getActiveDocument();
 
-  currentTheme = loadTheme() || (darkQuery.matches ? "dark" : "light");
+  const savedTheme = loadTheme();
+  themeChosen = savedTheme !== null;
+  currentTheme = savedTheme || (darkQuery.matches ? "dark" : "light");
   applyTheme(currentTheme);
 
   try {
