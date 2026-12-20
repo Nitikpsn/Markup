@@ -116,6 +116,23 @@
           <button class="icon-button toolbar-button" type="button" data-format="quote" aria-label="Blockquote" title="Blockquote">
             <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-quote"></use></svg>
           </button>
+          <span class="toolbar-separator" aria-hidden="true"></span>
+          <button class="icon-button toolbar-button" id="image-button" type="button" aria-label="Insert image" title="Insert image">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-image"></use></svg>
+          </button>
+          <span class="toolbar-separator" aria-hidden="true"></span>
+          <button class="icon-button toolbar-button align-button" type="button" data-align="left" aria-label="Align left" aria-pressed="false" title="Align left">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-left"></use></svg>
+          </button>
+          <button class="icon-button toolbar-button align-button" type="button" data-align="center" aria-label="Align center" aria-pressed="false" title="Align center">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-center"></use></svg>
+          </button>
+          <button class="icon-button toolbar-button align-button" type="button" data-align="right" aria-label="Align right" aria-pressed="false" title="Align right">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-right"></use></svg>
+          </button>
+          <button class="icon-button toolbar-button align-button" type="button" data-align="justify" aria-label="Justify" aria-pressed="false" title="Justify">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-justify"></use></svg>
+          </button>
         </div>
 
         <div class="view-switch" role="group" aria-label="View mode">
@@ -152,6 +169,68 @@
       <div class="dialog-actions">
         <button class="button button-secondary" type="submit" value="cancel" autofocus>Cancel</button>
         <button class="button button-primary" type="submit" value="confirm">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="image-dialog" id="image-dialog" aria-labelledby="image-dialog-title">
+    <form id="image-form" novalidate>
+      <h2 id="image-dialog-title">Insert image</h2>
+      <div class="image-dialog-body">
+        <div class="image-source">
+          <label class="image-dropzone" id="image-dropzone" for="image-file" tabindex="0">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-image"></use></svg>
+            <span id="image-dropzone-label">Choose an image or drop it here</span>
+            <span class="image-file-name" id="image-file-name"></span>
+            <input type="file" id="image-file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+          </label>
+          <label class="field-label" for="image-url">Or use an image URL</label>
+          <input class="text-input" id="image-url" type="url" placeholder="https://example.com/photo.jpg" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="image-preview" id="image-preview-wrap" hidden>
+          <img id="image-preview" alt="">
+        </div>
+        <p class="form-error" id="image-error" role="alert" hidden></p>
+        <div class="field-row">
+          <label class="field-group">
+            <span class="field-label">Alt text</span>
+            <input class="text-input" id="image-alt" type="text" placeholder="Describe the image" autocomplete="off">
+          </label>
+          <label class="field-group">
+            <span class="field-label">Caption</span>
+            <input class="text-input" id="image-caption" type="text" placeholder="Optional caption" autocomplete="off">
+          </label>
+        </div>
+        <div class="field-group">
+          <span class="field-label">Alignment</span>
+          <div class="segmented-control" id="image-align" role="group" aria-label="Image alignment">
+            <button type="button" data-image-align="left" aria-pressed="true" aria-label="Align left" title="Align left">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-left"></use></svg>
+            </button>
+            <button type="button" data-image-align="center" aria-pressed="false" aria-label="Align center" title="Align center">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-center"></use></svg>
+            </button>
+            <button type="button" data-image-align="right" aria-pressed="false" aria-label="Align right" title="Align right">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-right"></use></svg>
+            </button>
+            <button type="button" data-image-align="justify" aria-pressed="false" aria-label="Full width" title="Full width">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="assets/icons/icons.svg#icon-align-justify"></use></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="image-width">Width</label>
+          <div class="width-control">
+            <input id="image-width" type="range" min="10" max="100" step="5" value="100">
+            <output id="image-width-value" for="image-width">100%</output>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-actions image-dialog-actions">
+        <button class="button button-danger" id="image-remove" type="button" hidden>Remove</button>
+        <span class="dialog-spacer"></span>
+        <button class="button button-secondary" id="image-cancel" type="button">Cancel</button>
+        <button class="button button-primary" id="image-save" type="submit">Insert</button>
       </div>
     </form>
   </dialog>

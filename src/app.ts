@@ -1,4 +1,22 @@
+import { getAlignmentAt, isAlignment, type Alignment } from "./alignment.js";
+import {
+  deleteAssets,
+  listAssetIds,
+  readAssetDataUrl,
+  resolveAssetUrl,
+  saveAsset,
+  validateImageFile,
+} from "./assets.js";
 import { createEditor, type Editor, type FormatType } from "./editor.js";
+import {
+  assetSource,
+  buildImageMarkdown,
+  collectAssetIds,
+  parseAssetId,
+  removeImageFromSource,
+  scanImages,
+  type ImageOccurrence,
+} from "./images.js";
 import { createPreview, type Preview } from "./preview.js";
 import {
   isViewMode,
@@ -19,6 +37,7 @@ import {
 
 const AUTOSAVE_DELAY = 600;
 const VIEW_MODES: ViewMode[] = ["write", "split", "preview"];
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 type SaveState = "saved" | "saving" | "error";
 
@@ -75,7 +94,9 @@ const elements = {
   themeToggle: byId<HTMLButtonElement>("theme-toggle"),
   themeColorMeta: byId<HTMLMetaElement>("meta-theme-color"),
   downloadButton: byId<HTMLButtonElement>("download-button"),
+  imageButton: byId<HTMLButtonElement>("image-button"),
   formatButtons: Array.from(document.querySelectorAll<HTMLButtonElement>("[data-format]")),
+  alignButtons: Array.from(document.querySelectorAll<HTMLButtonElement>("[data-align]")),
   viewButtons: Array.from(
     document.querySelectorAll<HTMLButtonElement>(".view-switch [data-view]"),
   ),
@@ -86,6 +107,27 @@ const elements = {
   characterCount: byId<HTMLSpanElement>("character-count"),
   deleteDialog: byId<HTMLDialogElement>("delete-dialog"),
   deleteDialogDescription: byId<HTMLParagraphElement>("delete-dialog-description"),
+  imageDialog: byId<HTMLDialogElement>("image-dialog"),
+  imageForm: byId<HTMLFormElement>("image-form"),
+  imageDialogTitle: byId<HTMLHeadingElement>("image-dialog-title"),
+  imageDropzone: byId<HTMLLabelElement>("image-dropzone"),
+  imageDropzoneLabel: byId<HTMLSpanElement>("image-dropzone-label"),
+  imageFile: byId<HTMLInputElement>("image-file"),
+  imageFileName: byId<HTMLSpanElement>("image-file-name"),
+  imageUrl: byId<HTMLInputElement>("image-url"),
+  imagePreviewWrap: byId<HTMLDivElement>("image-preview-wrap"),
+  imagePreview: byId<HTMLImageElement>("image-preview"),
+  imageError: byId<HTMLParagraphElement>("image-error"),
+  imageAlt: byId<HTMLInputElement>("image-alt"),
+  imageCaption: byId<HTMLInputElement>("image-caption"),
+  imageAlignButtons: Array.from(
+    document.querySelectorAll<HTMLButtonElement>("[data-image-align]"),
+  ),
+  imageWidth: byId<HTMLInputElement>("image-width"),
+  imageWidthValue: byId<HTMLOutputElement>("image-width-value"),
+  imageRemove: byId<HTMLButtonElement>("image-remove"),
+  imageCancel: byId<HTMLButtonElement>("image-cancel"),
+  imageSave: byId<HTMLButtonElement>("image-save"),
   toast: byId<HTMLDivElement>("toast"),
 };
 
@@ -102,6 +144,14 @@ let themeChosen = false;
 let pendingDeleteId: string | null = null;
 let editor: Editor | null = null;
 let preview: Preview = { render() {} };
+let activeAlignment: Alignment = "left";
+let imageDialogEditingIndex: number | null = null;
+let editingImage: ImageOccurrence | null = null;
+let pendingImageFile: File | null = null;
+let previewObjectUrl: string | null = null;
+let previewRequestToken = 0;
+let imageAlignChoice: Alignment = "left";
+let downloadInProgress = false;
 
 function createId(): string {
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -354,6 +404,351 @@ function updateFormatButtons() {
   for (const button of elements.formatButtons) {
     button.disabled = disabled;
   }
+  for (const button of elements.alignButtons) {
+    button.disabled = disabled;
+  }
+  elements.imageButton.disabled = disabled;
+}
+
+function updateActiveAlignment(alignment: Alignment) {
+  activeAlignment = alignment;
+  for (const button of elements.alignButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.align === activeAlignment));
+  }
+}
+
+function defaultAltText(name: string): string {
+  return name
+    .replace(/\.[^.]+$/, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+}
+
+async function fileToImageMarkdown(file: File): Promise<string | null> {
+  const problem = validateImageFile(file);
+  if (problem) {
+    showToast(problem);
+    return null;
+  }
+
+  try {
+    const asset = await saveAsset(file);
+    return buildImageMarkdown({
+      alt: defaultAltText(asset.name),
+      src: assetSource(asset.id),
+    });
+  } catch (error) {
+    console.error("Markup: failed to save an image in this browser.", error);
+    showToast("Couldn't save that image in this browser.");
+    return null;
+  }
+}
+
+async function cleanupUnusedAssets() {
+  try {
+    const used = new Set<string>();
+    for (const doc of documents) {
+      for (const id of collectAssetIds(doc.content)) {
+        used.add(id);
+      }
+    }
+
+    const stored = await listAssetIds();
+    const unused = stored.filter((id) => !used.has(id));
+    if (unused.length > 0) {
+      await deleteAssets(unused);
+    }
+  } catch (error) {
+    console.warn("Markup: could not clean up unused images.", error);
+  }
+}
+
+function validateImageUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "Choose an image file or enter an image URL.";
+  }
+  if (/\s/.test(trimmed)) {
+    return "The image URL cannot contain spaces.";
+  }
+  if (URL_SCHEME.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return "Use an http(s) URL or a relative path.";
+  }
+  return null;
+}
+
+function showImageError(message: string) {
+  elements.imageError.textContent = message;
+  elements.imageError.hidden = false;
+}
+
+function clearImageError() {
+  elements.imageError.textContent = "";
+  elements.imageError.hidden = true;
+}
+
+function releasePreviewObjectUrl() {
+  if (previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = null;
+  }
+}
+
+function showImageDialogPreview(source: string | null) {
+  if (source) {
+    elements.imagePreview.src = source;
+    elements.imagePreviewWrap.hidden = false;
+  } else {
+    elements.imagePreview.removeAttribute("src");
+    elements.imagePreviewWrap.hidden = true;
+  }
+}
+
+function setImageDialogAlignment(alignment: Alignment) {
+  imageAlignChoice = alignment;
+  for (const button of elements.imageAlignButtons) {
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.imageAlign === alignment),
+    );
+  }
+}
+
+function resetImageDialog() {
+  clearImageError();
+  releasePreviewObjectUrl();
+  pendingImageFile = null;
+  editingImage = null;
+  imageDialogEditingIndex = null;
+  previewRequestToken += 1;
+  elements.imageFile.value = "";
+  elements.imageFileName.textContent = "";
+  elements.imageDropzoneLabel.textContent = "Choose an image or drop it here";
+  elements.imageDropzone.classList.remove("is-dragover");
+  elements.imageUrl.value = "";
+  elements.imageAlt.value = "";
+  elements.imageCaption.value = "";
+  elements.imageWidth.value = "100";
+  elements.imageWidthValue.textContent = "100%";
+  elements.imageRemove.hidden = true;
+  elements.imageRemove.disabled = false;
+  elements.imageSave.disabled = false;
+  setImageDialogAlignment("left");
+  showImageDialogPreview(null);
+}
+
+function clearPendingImageFile() {
+  pendingImageFile = null;
+  elements.imageFile.value = "";
+  elements.imageFileName.textContent = "";
+  releasePreviewObjectUrl();
+}
+
+function choosePendingImageFile(file: File) {
+  clearImageError();
+  const problem = validateImageFile(file);
+  if (problem) {
+    showImageError(problem);
+    return;
+  }
+
+  clearPendingImageFile();
+  pendingImageFile = file;
+  elements.imageFileName.textContent = file.name;
+  previewObjectUrl = URL.createObjectURL(file);
+  showImageDialogPreview(previewObjectUrl);
+}
+
+function openImageInsertDialog() {
+  if (!editor) {
+    return;
+  }
+  resetImageDialog();
+  elements.imageDialogTitle.textContent = "Insert image";
+  elements.imageDropzoneLabel.textContent = "Choose an image or drop it here";
+  elements.imageSave.textContent = "Insert";
+  if (typeof elements.imageDialog.showModal === "function") {
+    elements.imageDialog.showModal();
+  }
+  elements.imageDropzone.focus();
+}
+
+function openImageOptions(index: number) {
+  if (!editor) {
+    return;
+  }
+  const source = editor.getContent();
+  const occurrence = scanImages(source)[index];
+  if (!occurrence) {
+    showToast("That image could not be found in the document.");
+    return;
+  }
+
+  resetImageDialog();
+  imageDialogEditingIndex = index;
+  editingImage = occurrence;
+  elements.imageDialogTitle.textContent = "Image options";
+  elements.imageDropzoneLabel.textContent = "Choose a replacement image or drop one here";
+  elements.imageSave.textContent = "Save changes";
+  elements.imageRemove.hidden = false;
+  elements.imageAlt.value = occurrence.alt;
+  elements.imageCaption.value = occurrence.title;
+  const width = occurrence.width ?? 100;
+  elements.imageWidth.value = String(width);
+  elements.imageWidthValue.textContent = `${width}%`;
+  setImageDialogAlignment(getAlignmentAt(source, occurrence.line));
+
+  const assetId = parseAssetId(occurrence.src);
+  if (assetId) {
+    elements.imageUrl.value = "";
+    const token = ++previewRequestToken;
+    void resolveAssetUrl(assetId).then((url) => {
+      if (token === previewRequestToken && elements.imageDialog.open) {
+        showImageDialogPreview(url);
+      }
+    });
+  } else {
+    elements.imageUrl.value = occurrence.src;
+    showImageDialogPreview(occurrence.src);
+  }
+
+  if (typeof elements.imageDialog.showModal === "function") {
+    elements.imageDialog.showModal();
+  }
+  elements.imageAlt.focus();
+  elements.imageAlt.select();
+}
+
+function handleImageButtonClick() {
+  if (!editor || currentView === "preview") {
+    return;
+  }
+
+  const source = editor.getContent();
+  const selection = editor.getSelection();
+  const images = scanImages(source);
+  const target = images.find(
+    (image) => selection.from >= image.from && selection.from <= image.to,
+  );
+
+  if (target) {
+    openImageOptions(target.index);
+  } else {
+    openImageInsertDialog();
+  }
+}
+
+function closeImageDialog() {
+  if (elements.imageDialog.open) {
+    elements.imageDialog.close();
+  }
+}
+
+function handleImageDialogClose() {
+  previewRequestToken += 1;
+  releasePreviewObjectUrl();
+  pendingImageFile = null;
+  editingImage = null;
+  imageDialogEditingIndex = null;
+  elements.imagePreview.removeAttribute("src");
+  elements.imagePreviewWrap.hidden = true;
+}
+
+async function handleImageSubmit(event: SubmitEvent) {
+  event.preventDefault();
+  if (!editor) {
+    return;
+  }
+
+  clearImageError();
+  elements.imageSave.disabled = true;
+
+  try {
+    let src = "";
+    if (pendingImageFile) {
+      try {
+        const asset = await saveAsset(pendingImageFile);
+        src = assetSource(asset.id);
+      } catch (error) {
+        console.error("Markup: failed to save an image in this browser.", error);
+        showImageError(
+          error instanceof Error ? error.message : "Couldn't save that image.",
+        );
+        return;
+      }
+    } else {
+      const url = elements.imageUrl.value.trim();
+      if (url) {
+        const problem = validateImageUrl(url);
+        if (problem) {
+          showImageError(problem);
+          return;
+        }
+        src = url;
+      } else if (imageDialogEditingIndex !== null && editingImage) {
+        src = editingImage.src;
+      } else {
+        showImageError("Choose an image file or enter an image URL.");
+        return;
+      }
+    }
+
+    const widthValue = Number.parseInt(elements.imageWidth.value, 10);
+    const width = Number.isFinite(widthValue) ? widthValue : null;
+    const markdown = buildImageMarkdown({
+      alt: elements.imageAlt.value.trim(),
+      src,
+      caption: elements.imageCaption.value.trim(),
+      width,
+    });
+
+    if (imageDialogEditingIndex === null) {
+      const block =
+        imageAlignChoice === "left"
+          ? markdown
+          : `::: ${imageAlignChoice}\n${markdown}\n:::`;
+      editor.insertBlock(block);
+      closeImageDialog();
+      return;
+    }
+
+    const occurrence = editingImage;
+    const editingIndex = imageDialogEditingIndex;
+    if (!occurrence) {
+      closeImageDialog();
+      return;
+    }
+
+    editor.replaceRange(occurrence.from, occurrence.to, markdown);
+    const updatedSource = editor.getContent();
+    const updated = scanImages(updatedSource)[editingIndex];
+    if (updated) {
+      editor.applyAlignment(
+        imageAlignChoice,
+        { from: updated.from, to: updated.to },
+        { focus: false, toggle: false },
+      );
+    }
+
+    closeImageDialog();
+    void cleanupUnusedAssets();
+  } finally {
+    elements.imageSave.disabled = false;
+  }
+}
+
+function handleImageRemove() {
+  if (!editor || imageDialogEditingIndex === null) {
+    return;
+  }
+
+  const source = editor.getContent();
+  const updated = removeImageFromSource(source, imageDialogEditingIndex);
+  if (updated !== source) {
+    editor.replaceAll(updated);
+  }
+  closeImageDialog();
+  void cleanupUnusedAssets();
 }
 
 function applyTheme(theme: Theme, { persist = false }: { persist?: boolean } = {}) {
@@ -425,6 +820,8 @@ function loadActiveDocument({ focus = false }: { focus?: boolean } = {}) {
     editor?.loadDocument(active.content);
   } catch (error) {
     console.error("Markup: failed to load the document into the editor.", error);
+    editor = null;
+    updateFormatButtons();
     showEditorFailure();
   } finally {
     loadingDocument = false;
@@ -542,6 +939,7 @@ function deleteDocument(id: string) {
 
   persistNow();
   renderDocumentList();
+  void cleanupUnusedAssets();
 
   if (deletingActive) {
     loadActiveDocument({ focus: currentView !== "preview" && !mobile });
@@ -574,10 +972,10 @@ function requestDelete(doc: Doc) {
   if (typeof elements.deleteDialog.showModal === "function") {
     elements.deleteDialog.returnValue = "";
     elements.deleteDialog.showModal();
-  } else if (window.confirm(elements.deleteDialogDescription.textContent || "")) {
+  } else {
     const id = pendingDeleteId;
     pendingDeleteId = null;
-    if (id) {
+    if (id && window.confirm(elements.deleteDialogDescription.textContent || "")) {
       deleteDocument(id);
     }
   }
@@ -598,11 +996,29 @@ function getDownloadFilename(title: string): string {
   return `${slug || "untitled"}.md`;
 }
 
-function downloadMarkdown() {
+async function downloadMarkdown() {
+  if (downloadInProgress) {
+    return;
+  }
+
   const active = getActiveDocument();
+  downloadInProgress = true;
 
   try {
-    const blob = new Blob([active.content], {
+    let content = active.content;
+    const assetIds = collectAssetIds(content);
+    let missingAsset = false;
+
+    for (const id of assetIds) {
+      const dataUrl = await readAssetDataUrl(id);
+      if (dataUrl) {
+        content = content.split(assetSource(id)).join(dataUrl);
+      } else {
+        missingAsset = true;
+      }
+    }
+
+    const blob = new Blob([content], {
       type: "text/markdown;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
@@ -614,9 +1030,15 @@ function downloadMarkdown() {
     link.click();
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    if (missingAsset) {
+      showToast("Downloaded, but some local images could not be embedded.");
+    }
   } catch (error) {
     console.error("Markup: failed to download the Markdown file.", error);
     showToast("Couldn't download this document.");
+  } finally {
+    downloadInProgress = false;
   }
 }
 
@@ -675,7 +1097,7 @@ function setSidebarCollapsed(collapsed: boolean, { persist = false }: { persist?
     }
   }
 
-  if (!collapsed && editor) {
+  if (editor) {
     window.requestAnimationFrame(() => editor?.refresh());
   }
 }
@@ -712,7 +1134,10 @@ function bindEvents() {
   elements.sidebarOverlay.addEventListener("click", () => closeSidebar());
 
   elements.newDocument.addEventListener("click", createNewDocument);
-  elements.downloadButton.addEventListener("click", downloadMarkdown);
+  elements.downloadButton.addEventListener("click", () => {
+    void downloadMarkdown();
+  });
+  elements.imageButton.addEventListener("click", handleImageButtonClick);
 
   elements.themeToggle.addEventListener("click", () => {
     applyTheme(currentTheme === "dark" ? "light" : "dark", { persist: true });
@@ -749,14 +1174,114 @@ function bindEvents() {
     });
   }
 
+  for (const button of elements.alignButtons) {
+    button.addEventListener("click", () => {
+      if (!editor || currentView === "preview") {
+        return;
+      }
+
+      const alignment = button.dataset.align;
+      if (isAlignment(alignment)) {
+        editor.applyAlignment(alignment);
+      }
+    });
+  }
+
+  elements.imageDialog.addEventListener("close", handleImageDialogClose);
+
+  elements.imageCancel.addEventListener("click", closeImageDialog);
+  elements.imageRemove.addEventListener("click", handleImageRemove);
+  elements.imageForm.addEventListener("submit", (event) => {
+    void handleImageSubmit(event as SubmitEvent);
+  });
+
+  elements.imageFile.addEventListener("change", () => {
+    const file = elements.imageFile.files?.[0];
+    if (file) {
+      choosePendingImageFile(file);
+    }
+  });
+
+  elements.imageDropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      elements.imageFile.click();
+    }
+  });
+
+  elements.imageDropzone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    elements.imageDropzone.classList.add("is-dragover");
+  });
+
+  elements.imageDropzone.addEventListener("dragleave", () => {
+    elements.imageDropzone.classList.remove("is-dragover");
+  });
+
+  elements.imageDropzone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    elements.imageDropzone.classList.remove("is-dragover");
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) {
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      showImageError("Choose an image file.");
+      return;
+    }
+    choosePendingImageFile(file);
+  });
+
+  elements.imageUrl.addEventListener("input", () => {
+    clearImageError();
+    if (pendingImageFile) {
+      clearPendingImageFile();
+    }
+    const value = elements.imageUrl.value.trim();
+    if (!value) {
+      if (editingImage) {
+        const assetId = parseAssetId(editingImage.src);
+        if (assetId) {
+          const token = ++previewRequestToken;
+          void resolveAssetUrl(assetId).then((url) => {
+            if (token === previewRequestToken && elements.imageDialog.open) {
+              showImageDialogPreview(url);
+            }
+          });
+          return;
+        }
+      }
+      showImageDialogPreview(null);
+      return;
+    }
+    previewRequestToken += 1;
+    showImageDialogPreview(value);
+  });
+
+  for (const button of elements.imageAlignButtons) {
+    button.addEventListener("click", () => {
+      const alignment = button.dataset.imageAlign;
+      if (isAlignment(alignment)) {
+        setImageDialogAlignment(alignment);
+      }
+    });
+  }
+
+  elements.imageWidth.addEventListener("input", () => {
+    elements.imageWidthValue.textContent = `${elements.imageWidth.value}%`;
+  });
+
   const formatToolbar = elements.formatButtons[0]?.parentElement;
   if (formatToolbar) {
+    const toolbarButtons = Array.from(
+      formatToolbar.querySelectorAll<HTMLButtonElement>("button"),
+    );
     formatToolbar.addEventListener("keydown", (event) => {
       if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) {
         return;
       }
 
-      const enabled = elements.formatButtons.filter((button) => !button.disabled);
+      const enabled = toolbarButtons.filter((button) => !button.disabled);
       const currentIndex = enabled.indexOf(document.activeElement as HTMLButtonElement);
       if (currentIndex === -1) {
         return;
@@ -904,7 +1429,16 @@ function initialize() {
   applyTheme(currentTheme);
 
   try {
-    preview = createPreview({ container: elements.preview });
+    preview = createPreview({
+      container: elements.preview,
+      onImageSelect: openImageOptions,
+      onImageFile: async (file) => {
+        const markdown = await fileToImageMarkdown(file);
+        if (markdown && editor) {
+          editor.insertBlock(markdown);
+        }
+      },
+    });
   } catch (error) {
     console.error("Markup: failed to initialize the preview.", error);
     showPreviewFailure();
@@ -915,6 +1449,8 @@ function initialize() {
       parent: elements.editorHost,
       initialContent: active.content,
       onChange: handleEditorChange,
+      onSelectionChange: updateActiveAlignment,
+      onImageFile: fileToImageMarkdown,
     });
   } catch (error) {
     console.error("Markup: failed to initialize the editor.", error);
