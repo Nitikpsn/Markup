@@ -1,9 +1,35 @@
 import { DOMPurify, marked } from "./vendor/libs.js";
+import { alignmentExtension } from "./alignment.js";
+import { resolveAssetUrl } from "./assets.js";
+import { createImageExtension } from "./images.js";
 
-marked.use({
-  gfm: true,
-  breaks: true,
-});
+let imageIndex = 0;
+
+marked.use(
+  { gfm: true, breaks: true },
+  alignmentExtension,
+  createImageExtension(() => {
+    const index = imageIndex;
+    imageIndex += 1;
+    return index;
+  }),
+  {
+    renderer: {
+      paragraph(token) {
+        if (token.tokens.length === 1) {
+          const only = token.tokens[0];
+          if (
+            only.type === "markupImage" &&
+            (Boolean(only.title) || only.width !== null)
+          ) {
+            return `${this.parser.parseInline(token.tokens)}\n`;
+          }
+        }
+        return `<p>${this.parser.parseInline(token.tokens)}</p>\n`;
+      },
+    },
+  },
+);
 
 const SANITIZE_OPTIONS = {
   FORBID_TAGS: ["style"],
@@ -16,6 +42,12 @@ export type Preview = {
   render(source: string, options?: RenderOptions): void;
 };
 
+type PreviewOptions = {
+  container: HTMLElement;
+  onImageSelect?: (index: number) => void;
+  onImageFile?: (file: File) => void | Promise<void>;
+};
+
 function createElement(tagName: string, className: string, text?: string): HTMLElement {
   const element = document.createElement(tagName);
   element.className = className;
@@ -25,7 +57,55 @@ function createElement(tagName: string, className: string, text?: string): HTMLE
   return element;
 }
 
-export function createPreview({ container }: { container: HTMLElement }): Preview {
+function validImageWidth(value: string | undefined): string | null {
+  if (!value || !/^(?:100|[1-9]\d?)%$/.test(value)) {
+    return null;
+  }
+  return value;
+}
+
+function markMissingImage(image: HTMLImageElement) {
+  image.classList.add("is-missing");
+  image.closest(".md-figure")?.classList.add("is-missing");
+}
+
+function hydrateImages(container: HTMLElement) {
+  const images = container.querySelectorAll<HTMLImageElement>("img[data-image-index]");
+
+  for (const image of images) {
+    const figure = image.closest<HTMLElement>(".md-figure");
+    if (figure) {
+      const width = validImageWidth(figure.dataset.width);
+      if (width) {
+        figure.style.width = width;
+      }
+    }
+
+    image.addEventListener("error", () => markMissingImage(image));
+
+    const assetId = image.dataset.markupAsset;
+    if (assetId) {
+      void resolveAssetUrl(assetId).then((url) => {
+        if (!container.contains(image)) {
+          return;
+        }
+        if (!url) {
+          markMissingImage(image);
+          return;
+        }
+        image.src = url;
+      });
+    } else if (image.complete && image.naturalWidth === 0 && image.getAttribute("src")) {
+      markMissingImage(image);
+    }
+  }
+}
+
+export function createPreview({
+  container,
+  onImageSelect,
+  onImageFile,
+}: PreviewOptions): Preview {
   if (!container) {
     throw new Error("Markup preview: a container element is required.");
   }
@@ -77,6 +157,7 @@ export function createPreview({ container }: { container: HTMLElement }): Previe
     }
 
     try {
+      imageIndex = 0;
       const rendered = marked.parse(source);
       if (typeof rendered !== "string") {
         throw new Error("Unexpected asynchronous Markdown result.");
@@ -91,6 +172,7 @@ export function createPreview({ container }: { container: HTMLElement }): Previe
       container.classList.remove("preview-empty");
       container.innerHTML = clean;
       addLinkSafety();
+      hydrateImages(container);
     } catch (error) {
       console.error("Markup preview: failed to render Markdown.", error);
       showError();
@@ -118,6 +200,46 @@ export function createPreview({ container }: { container: HTMLElement }): Previe
       renderNow(pendingSource);
     });
   }
+
+  container.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const image = target?.closest<HTMLImageElement>("img[data-image-index]");
+    if (!image) {
+      return;
+    }
+
+    const index = Number.parseInt(image.dataset.imageIndex ?? "", 10);
+    if (Number.isInteger(index)) {
+      onImageSelect?.(index);
+    }
+  });
+
+  function firstDroppedImage(data: DataTransfer | null): File | null {
+    if (!data) {
+      return null;
+    }
+    for (const file of Array.from(data.files ?? [])) {
+      if (file.type.startsWith("image/")) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  container.addEventListener("dragover", (event) => {
+    if (firstDroppedImage(event.dataTransfer)) {
+      event.preventDefault();
+    }
+  });
+
+  container.addEventListener("drop", (event) => {
+    const file = firstDroppedImage(event.dataTransfer);
+    if (!file) {
+      return;
+    }
+    event.preventDefault();
+    void onImageFile?.(file);
+  });
 
   return { render };
 }
