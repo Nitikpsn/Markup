@@ -114,10 +114,6 @@ button:disabled {
   cursor: not-allowed;
 }
 
-svg {
-  display: block;
-}
-
 [hidden] {
   display: none !important;
 }
@@ -197,13 +193,6 @@ svg {
   gap: 9px;
 }
 
-.brand-mark {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  color: var(--text);
-}
-
 .brand-name {
   overflow: hidden;
   color: var(--text);
@@ -242,11 +231,6 @@ svg {
   font-weight: 500;
   text-align: left;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.new-document .icon {
-  width: 15px;
-  height: 15px;
 }
 
 .new-document:hover {
@@ -331,17 +315,6 @@ svg {
   outline-offset: -2px;
 }
 
-.document-icon {
-  flex-shrink: 0;
-  width: 15px;
-  height: 15px;
-  color: var(--text-faint);
-}
-
-.document-row.is-active .document-icon {
-  color: var(--text-secondary);
-}
-
 .document-copy {
   display: flex;
   flex: 1;
@@ -382,9 +355,9 @@ svg {
   opacity: 0;
 }
 
-.document-delete .icon {
-  width: 14px;
-  height: 14px;
+.document-delete {
+  font-size: 15px;
+  line-height: 1;
 }
 
 .document-row:hover .document-delete,
@@ -538,21 +511,10 @@ svg {
   opacity: 0.32;
 }
 
-.icon {
-  width: 16px;
-  height: 16px;
-}
-
-.theme-icon-sun {
-  display: none;
-}
-
-[data-theme="dark"] .theme-icon-sun {
-  display: block;
-}
-
-[data-theme="dark"] .theme-icon-moon {
-  display: none;
+#theme-toggle {
+  width: auto;
+  padding: 0 8px;
+  font-size: 11px;
 }
 
 .download-button {
@@ -569,11 +531,6 @@ svg {
   font-size: 11.5px;
   font-weight: 500;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.download-button .icon {
-  width: 15px;
-  height: 15px;
 }
 
 .download-button:hover {
@@ -608,8 +565,19 @@ svg {
 
 .toolbar-button {
   flex-shrink: 0;
-  width: 30px;
+  width: auto;
+  min-width: 30px;
   height: 30px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.toolbar-button[data-format="bold"] {
+  font-weight: 700;
+}
+
+.toolbar-button[data-format="italic"] {
+  font-style: italic;
 }
 
 .toolbar-button[aria-pressed="true"] {
@@ -1120,12 +1088,6 @@ svg {
   color: var(--text);
 }
 
-.image-dropzone .icon {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
 .image-file-name {
   flex-basis: 100%;
   overflow-wrap: anywhere;
@@ -1200,15 +1162,17 @@ svg {
 
 .segmented-control button {
   display: inline-flex;
-  width: 30px;
+  width: auto;
+  min-width: 30px;
   height: 26px;
   align-items: center;
   justify-content: center;
-  padding: 0;
+  padding: 0 8px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--text-faint);
+  font-size: 11px;
 }
 
 .segmented-control button:hover {

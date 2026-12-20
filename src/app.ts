@@ -23,7 +23,7 @@ import {
   loadActiveDocumentId,
   loadDocuments,
   loadSidebarCollapsed,
-  loadTheme,   
+  loadTheme,
   loadView,
   saveActiveDocumentId,
   saveDocuments,
@@ -211,18 +211,6 @@ function formatRelativeTime(timestamp: number): string {
   return (sameYear ? dateFormatter : dateWithYearFormatter).format(date);
 }
 
-function createSvgIcon(name: string, className: string): SVGSVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", className);
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-
-  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `assets/icons/icons.svg#${name}`);
-  svg.append(use);
-  return svg;
-}
-
 function setSaveStatus(state: SaveState) {
   elements.saveStatus.dataset.state = state;
   elements.saveLabel.textContent = SAVE_LABELS[state] || SAVE_LABELS.saved;
@@ -317,8 +305,6 @@ function renderDocumentList() {
       selectButton.setAttribute("aria-current", "true");
     }
 
-    selectButton.append(createSvgIcon("icon-file-text", "icon document-icon"));
-
     const copy = document.createElement("span");
     copy.className = "document-copy";
 
@@ -340,7 +326,7 @@ function renderDocumentList() {
     deleteButton.dataset.action = "delete";
     deleteButton.setAttribute("aria-label", `Delete ${getDisplayTitle(doc)}`);
     deleteButton.title = "Delete document";
-    deleteButton.append(createSvgIcon("icon-trash", "icon"));
+    deleteButton.textContent = "×";
 
     row.append(selectButton, deleteButton);
     fragment.append(row);
