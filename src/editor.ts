@@ -1,5 +1,6 @@
 import type { ChangeSpec, Line } from "@codemirror/state";
 import {
+  Decoration,
   defaultKeymap,
   drawSelection,
   dropCursor,
@@ -13,9 +14,17 @@ import {
   markdown,
   markdownLanguage,
   placeholder,
+  RangeSetBuilder,
+  StateField,
   syntaxHighlighting,
   tags,
 } from "./vendor/libs.js";
+import {
+  getAlignmentAt,
+  parseAlignmentBlocks,
+  type Alignment,
+  type AlignmentBlock,
+} from "./alignment.js";
 
 const markdownEditorTheme = EditorView.theme({
   "&": {
@@ -62,6 +71,98 @@ const markdownEditorTheme = EditorView.theme({
   ".cm-specialChar": {
     color: "var(--text-faint)",
   },
+  ".cm-line.cm-align-center": {
+    textAlign: "center",
+  },
+  ".cm-line.cm-align-right": {
+    textAlign: "right",
+  },
+  ".cm-line.cm-align-justify": {
+    textAlign: "justify",
+  },
+  ".cm-line.cm-align-directive": {
+    color: "var(--text-faint)",
+    fontFamily: "var(--font-ui)",
+    fontSize: "11px",
+    letterSpacing: "0.04em",
+  },
+});
+
+function buildAlignmentDecorations(state: EditorState) {
+  const builder = new RangeSetBuilder<Decoration>();
+  const blocks = parseAlignmentBlocks(state.doc.toString());
+  if (blocks.length === 0) {
+    return builder.finish();
+  }
+
+  const directiveLines = new Map<number, string>();
+  const contentAlignment = new Map<number, { align: Alignment; depth: number }>();
+
+  for (const block of blocks) {
+    const openLine = block.openLine + 1;
+    const closeLine = block.closeLine + 1;
+    directiveLines.set(openLine, "cm-align-directive cm-align-open");
+    directiveLines.set(closeLine, "cm-align-directive cm-align-close");
+
+    for (let lineNumber = block.openLine + 2; lineNumber <= block.closeLine; lineNumber += 1) {
+      if (lineNumber < 1 || lineNumber > state.doc.lines) {
+        continue;
+      }
+      const current = contentAlignment.get(lineNumber);
+      if (!current || block.depth >= current.depth) {
+        contentAlignment.set(lineNumber, { align: block.align, depth: block.depth });
+      }
+    }
+  }
+
+  let fence: { char: string; length: number } | null = null;
+
+  for (let lineNumber = 1; lineNumber <= state.doc.lines; lineNumber += 1) {
+    const line = state.doc.line(lineNumber);
+    const text = line.text;
+    let codeLine = false;
+
+    if (fence) {
+      codeLine = true;
+      const close = new RegExp(`^ {0,3}${fence.char}{${fence.length},}[ \\t]*$`);
+      if (close.test(text)) {
+        fence = null;
+      }
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})/.exec(text);
+      if (open) {
+        fence = { char: open[1][0], length: open[1].length };
+        codeLine = true;
+      }
+    }
+
+    const classes: string[] = [];
+    const directiveClass = directiveLines.get(lineNumber);
+    if (directiveClass) {
+      classes.push(directiveClass);
+    }
+
+    const alignment = contentAlignment.get(lineNumber);
+    if (!codeLine && !directiveClass && alignment && alignment.align !== "left") {
+      classes.push(`cm-align-${alignment.align}`);
+    }
+
+    if (classes.length > 0) {
+      builder.add(line.from, line.from, Decoration.line({ class: classes.join(" ") }));
+    }
+  }
+
+  return builder.finish();
+}
+
+const alignmentDecorationField = StateField.define({
+  create(state) {
+    return buildAlignmentDecorations(state);
+  },
+  update(decorations, transaction) {
+    return transaction.docChanged ? buildAlignmentDecorations(transaction.state) : decorations;
+  },
+  provide: (field) => EditorView.decorations.from(field),
 });
 
 const markdownHighlightStyle = HighlightStyle.define([
@@ -365,6 +466,177 @@ function applyCode(view: EditorView) {
   view.focus();
 }
 
+function mergedRemovalRanges(
+  state: EditorState,
+  lineNumbers: number[],
+): Array<{ from: number; to: number }> {
+  const ranges = lineNumbers
+    .map((lineNumber) => {
+      const number = Math.max(1, Math.min(state.doc.lines, lineNumber));
+      const line = state.doc.line(number);
+
+      if (line.number < state.doc.lines) {
+        return {
+          from: line.from,
+          to: Math.min(state.doc.length, line.to + state.lineBreak.length),
+        };
+      }
+
+      if (line.number > 1) {
+        const previous = state.doc.line(line.number - 1);
+        return { from: previous.to, to: line.to };
+      }
+
+      return { from: line.from, to: line.to };
+    })
+    .filter((range) => range.to > range.from)
+    .sort((first, second) => first.from - second.from);
+
+  const merged: Array<{ from: number; to: number }> = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range.from <= last.to) {
+      last.to = Math.max(last.to, range.to);
+    } else {
+      merged.push({ ...range });
+    }
+  }
+  return merged;
+}
+
+function outermostBlocks(blocks: AlignmentBlock[]): AlignmentBlock[] {
+  return blocks.filter(
+    (block) =>
+      !blocks.some(
+        (other) =>
+          other !== block &&
+          other.openLine < block.openLine &&
+          other.closeLine > block.closeLine,
+      ),
+  );
+}
+
+function applyAlignmentToView(
+  view: EditorView,
+  align: Alignment,
+  range?: { from: number; to: number },
+  { focus = true, toggle = true }: { focus?: boolean; toggle?: boolean } = {},
+) {
+  const { state } = view;
+  const selection = range ?? state.selection.main;
+  const from = Math.max(0, Math.min(selection.from, state.doc.length));
+  const to = Math.max(from, Math.min(selection.to, state.doc.length));
+  const firstLine = state.doc.lineAt(from).number;
+  const lastLine = state.doc.lineAt(to > from ? to - 1 : to).number;
+  const blocks = parseAlignmentBlocks(state.doc.toString());
+  const intersecting = (block: AlignmentBlock) =>
+    block.openLine + 1 <= lastLine && block.closeLine + 1 >= firstLine;
+
+  let specs: Array<{ from: number; to: number; insert: string }> = [];
+  let handled = false;
+
+  const containing = blocks
+    .filter(
+      (block) => block.openLine + 1 <= firstLine && block.closeLine + 1 >= lastLine,
+    )
+    .sort((first, second) => second.depth - first.depth);
+
+  if (containing.length > 0) {
+    const target = containing[0];
+    if (align === "left" || (toggle && target.align === align)) {
+      const ranges = mergedRemovalRanges(state, [
+        target.openLine + 1,
+        target.closeLine + 1,
+      ]);
+      specs = ranges.map((entry) => ({ from: entry.from, to: entry.to, insert: "" }));
+    } else if (target.align !== align) {
+      specs = [
+        {
+          from: target.openFrom,
+          to: target.openTo,
+          insert: `::: ${align}`,
+        },
+      ];
+    }
+    handled = true;
+  }
+
+  if (!handled) {
+    const matches = blocks.filter(intersecting);
+    if (matches.length > 0) {
+      const tops = outermostBlocks(matches);
+      if (align === "left") {
+        const linesToRemove: number[] = [];
+        for (const block of tops) {
+          linesToRemove.push(block.openLine + 1, block.closeLine + 1);
+        }
+        const ranges = mergedRemovalRanges(state, linesToRemove);
+        specs = ranges.map((entry) => ({ from: entry.from, to: entry.to, insert: "" }));
+      } else {
+        specs = tops
+          .filter((block) => toggle || block.align !== align)
+          .map((block) => ({
+            from: block.openFrom,
+            to: block.openTo,
+            insert: `::: ${align}`,
+          }));
+      }
+      handled = true;
+    }
+  }
+
+  if (!handled) {
+    if (align === "left") {
+      if (focus) {
+        view.focus();
+      }
+      return;
+    }
+
+    let startLineNumber = firstLine;
+    let endLineNumber = lastLine;
+    while (
+      startLineNumber <= endLineNumber &&
+      state.doc.line(startLineNumber).text.trim() === ""
+    ) {
+      startLineNumber += 1;
+    }
+    while (
+      endLineNumber >= startLineNumber &&
+      state.doc.line(endLineNumber).text.trim() === ""
+    ) {
+      endLineNumber -= 1;
+    }
+
+    if (startLineNumber > endLineNumber) {
+      if (focus) {
+        view.focus();
+      }
+      return;
+    }
+
+    const startLine = state.doc.line(startLineNumber);
+    const endLine = state.doc.line(endLineNumber);
+    specs = [
+      { from: startLine.from, to: startLine.from, insert: `::: ${align}\n` },
+      { from: endLine.to, to: endLine.to, insert: "\n:::" },
+    ];
+  }
+
+  if (specs.length === 0) {
+    if (focus) {
+      view.focus();
+    }
+    return;
+  }
+
+  specs.sort((first, second) => first.from - second.from);
+  view.dispatch({ changes: specs, scrollIntoView: true });
+  if (focus) {
+    view.focus();
+  }
+}
+
 function applyLink(view: EditorView) {
   const { state } = view;
   const { from, to } = state.selection.main;
@@ -428,15 +700,106 @@ type EditorOptions = {
   parent?: HTMLElement;
   initialContent?: string;
   onChange?: (value: string) => void;
+  onSelectionChange?: (alignment: Alignment) => void;
+  onImageFile?: (file: File) => Promise<string | null>;
 };
+
+function alignmentAtState(state: EditorState): Alignment {
+  const line = state.doc.lineAt(state.selection.main.head);
+  return getAlignmentAt(state.doc.toString(), line.number - 1);
+}
+
+function firstImageFile(data: DataTransfer | null): File | null {
+  if (!data) {
+    return null;
+  }
+
+  for (const file of Array.from(data.files ?? [])) {
+    if (file.type.startsWith("image/")) {
+      return file;
+    }
+  }
+
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const file = item.getAsFile();
+      if (file) {
+        return file;
+      }
+    }
+  }
+
+  return null;
+}
+
+function insertBlockAt(view: EditorView, markdown: string, from: number, to: number) {
+  const length = view.state.doc.length;
+  const safeFrom = Math.max(0, Math.min(from, length));
+  const safeTo = Math.max(safeFrom, Math.min(to, length));
+
+  let prefix = "";
+  if (safeFrom > 0) {
+    const beforeTwo = view.state.sliceDoc(Math.max(0, safeFrom - 2), safeFrom);
+    if (beforeTwo === "\n\n") {
+      prefix = "";
+    } else if (beforeTwo.endsWith("\n")) {
+      prefix = "\n";
+    } else {
+      prefix = "\n\n";
+    }
+  }
+
+  let suffix = "";
+  if (safeTo < length) {
+    const afterTwo = view.state.sliceDoc(safeTo, Math.min(length, safeTo + 2));
+    if (afterTwo === "\n\n") {
+      suffix = "";
+    } else if (afterTwo.startsWith("\n")) {
+      suffix = "\n";
+    } else {
+      suffix = "\n\n";
+    }
+  }
+
+  const insert = `${prefix}${markdown}${suffix}`;
+
+  view.dispatch({
+    changes: { from: safeFrom, to: safeTo, insert },
+    selection: { anchor: safeFrom + insert.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+}
 
 export function createEditor({
   parent,
   initialContent = "",
   onChange = () => {},
+  onSelectionChange = () => {},
+  onImageFile,
 }: EditorOptions = {}) {
   if (!parent) {
     throw new Error("Markup editor: a parent element is required.");
+  }
+
+  async function handleImageFile(
+    file: File,
+    view: EditorView,
+    from: number,
+    to: number,
+  ) {
+    if (!onImageFile) {
+      return;
+    }
+
+    try {
+      const markdown = await onImageFile(file);
+      if (markdown) {
+        insertBlockAt(view, markdown, from, to);
+      }
+    } catch (error) {
+      console.error("Markup: could not insert an image.", error);
+    }
   }
 
   const extensions = [
@@ -453,11 +816,53 @@ export function createEditor({
     markdown({ base: markdownLanguage }),
     syntaxHighlighting(markdownHighlightStyle),
     markdownEditorTheme,
+    alignmentDecorationField,
     placeholder("Start writing…"),
     keymap.of([...formattingKeymap, ...defaultKeymap, ...historyKeymap]),
+    EditorView.domEventHandlers({
+      paste(event, view) {
+        if (!onImageFile) {
+          return false;
+        }
+        const file = firstImageFile((event as ClipboardEvent).clipboardData);
+        if (!file) {
+          return false;
+        }
+        event.preventDefault();
+        const { from, to } = view.state.selection.main;
+        void handleImageFile(file, view, from, to);
+        return true;
+      },
+      drop(event, view) {
+        if (!onImageFile) {
+          return false;
+        }
+        const dropEvent = event as DragEvent;
+        const file = firstImageFile(dropEvent.dataTransfer);
+        if (!file) {
+          return false;
+        }
+        event.preventDefault();
+        const position =
+          view.posAtCoords({ x: dropEvent.clientX, y: dropEvent.clientY }) ??
+          view.state.selection.main.from;
+        void handleImageFile(file, view, position, position);
+        return true;
+      },
+      dragover(event) {
+        if (onImageFile && firstImageFile((event as DragEvent).dataTransfer)) {
+          event.preventDefault();
+          return true;
+        }
+        return false;
+      },
+    }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         onChange(update.state.doc.toString());
+      }
+      if (update.docChanged || update.selectionSet) {
+        onSelectionChange(alignmentAtState(update.state));
       }
     }),
   ];
@@ -474,6 +879,8 @@ export function createEditor({
     parent,
   });
 
+  onSelectionChange(alignmentAtState(view.state));
+
   return {
     getContent() {
       return view.state.doc.toString();
@@ -482,9 +889,42 @@ export function createEditor({
       view.setState(createState(content));
       view.scrollDOM.scrollTop = 0;
       view.scrollDOM.scrollLeft = 0;
+      onSelectionChange(alignmentAtState(view.state));
     },
     applyFormat(type: FormatType) {
       return applyFormatToView(view, type);
+    },
+    applyAlignment(
+      alignment: Alignment,
+      range?: { from: number; to: number },
+      options?: { focus?: boolean; toggle?: boolean },
+    ) {
+      applyAlignmentToView(view, alignment, range, options);
+    },
+    getActiveAlignment() {
+      return alignmentAtState(view.state);
+    },
+    getSelection() {
+      const { from, to } = view.state.selection.main;
+      return { from, to };
+    },
+    setSelection(from: number, to: number) {
+      view.dispatch({
+        selection: { anchor: Math.max(0, from), head: Math.max(0, to) },
+        scrollIntoView: true,
+      });
+    },
+    replaceRange(from: number, to: number, insert: string) {
+      view.dispatch({ changes: { from, to, insert }, scrollIntoView: true });
+    },
+    replaceAll(content: string) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: content },
+      });
+    },
+    insertBlock(content: string) {
+      const { from, to } = view.state.selection.main;
+      insertBlockAt(view, content, from, to);
     },
     focus() {
       view.focus();

@@ -790,7 +790,7 @@ function applyView(view: ViewMode, { persist = false }: { persist?: boolean } = 
     } catch (error) {
       console.warn("Markup: could not save the view preference.", error);
     }
-  }
+  }                                                
 
   if (currentView !== "preview" && editor) {
     window.requestAnimationFrame(() => editor?.refresh());
@@ -840,7 +840,7 @@ function loadActiveDocument({ focus = false }: { focus?: boolean } = {}) {
 
   if (focus && editor && currentView !== "preview") {
     editor.focus();
-    // CodeMirror puts the old scroll offset back when it gets focus again.
+    // CodeMirror put
     editor.resetScroll();
   }
 }
