@@ -119,34 +119,39 @@ export function getAlignmentAt(source: string, lineNumber: number): Alignment {
 }
 
 export function cleanupEmptyAlignmentBlocks(source: string): string {
-  const blocks = parseAlignmentBlocks(source);
-  if (blocks.length === 0) {
-    return source;
-  }
+  let current = source;
 
-  const lines = source.split("\n");
-  const remove = new Set<number>();
+  for (;;) {
+    const blocks = parseAlignmentBlocks(current);
+    if (blocks.length === 0) {
+      return current;
+    }
 
-  for (const block of blocks) {
-    let hasContent = false;
-    for (let index = block.openLine + 1; index < block.closeLine; index += 1) {
-      if ((lines[index] ?? "").trim() !== "") {
-        hasContent = true;
-        break;
+    const lines = current.split("\n");
+    const remove = new Set<number>();
+
+    for (const block of blocks) {
+      let hasContent = false;
+      for (let index = block.openLine + 1; index < block.closeLine; index += 1) {
+        if ((lines[index] ?? "").trim() !== "") {
+          hasContent = true;
+          break;
+        }
+      }
+
+      if (!hasContent) {
+        for (let index = block.openLine; index <= block.closeLine; index += 1) {
+          remove.add(index);
+        }
       }
     }
 
-    if (!hasContent) {
-      remove.add(block.openLine);
-      remove.add(block.closeLine);
+    if (remove.size === 0) {
+      return current;
     }
-  }
 
-  if (remove.size === 0) {
-    return source;
+    current = lines.filter((_, index) => !remove.has(index)).join("\n");
   }
-
-  return lines.filter((_, index) => !remove.has(index)).join("\n");
 }
 
 const alignmentExtension: MarkedExtension = {
