@@ -1,18 +1,12 @@
 import { DOMPurify, marked } from "./vendor/libs.js";
 import { alignmentExtension } from "./alignment.js";
 import { resolveAssetUrl } from "./assets.js";
-import { createImageExtension } from "./images.js";
-
-let imageIndex = 0;
+import { createImageExtension, scanImages } from "./images.js";
 
 marked.use(
   { gfm: true, breaks: true },
   alignmentExtension,
-  createImageExtension(() => {
-    const index = imageIndex;
-    imageIndex += 1;
-    return index;
-  }),
+  createImageExtension(),
   {
     renderer: {
       paragraph(token) {
@@ -67,6 +61,30 @@ function validImageWidth(value: string | undefined): string | null {
 function markMissingImage(image: HTMLImageElement) {
   image.classList.add("is-missing");
   image.closest(".md-figure")?.classList.add("is-missing");
+}
+
+function assignImageIndices(container: HTMLElement, source: string) {
+  const occurrences = scanImages(source);
+  const images = container.querySelectorAll<HTMLImageElement>("img[data-image-raw]");
+  let cursor = 0;
+
+  for (const image of images) {
+    const raw = image.dataset.imageRaw ?? "";
+    let matchIndex = -1;
+
+    for (let index = cursor; index < occurrences.length; index += 1) {
+      if (occurrences[index].raw === raw) {
+        matchIndex = index;
+        break;
+      }
+    }
+
+    if (matchIndex !== -1) {
+      image.dataset.imageIndex = String(matchIndex);
+      cursor = matchIndex + 1;
+    }
+    image.removeAttribute("data-image-raw");
+  }
 }
 
 function hydrateImages(container: HTMLElement) {
@@ -157,7 +175,6 @@ export function createPreview({
     }
 
     try {
-      imageIndex = 0;
       const rendered = marked.parse(source);
       if (typeof rendered !== "string") {
         throw new Error("Unexpected asynchronous Markdown result.");
@@ -171,6 +188,7 @@ export function createPreview({
 
       container.classList.remove("preview-empty");
       container.innerHTML = clean;
+      assignImageIndices(container, source);
       addLinkSafety();
       hydrateImages(container);
     } catch (error) {
