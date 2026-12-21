@@ -549,7 +549,7 @@ function openImageInsertDialog() {
   if (!editor) {
     return;
   }
-  resetImageDialog();         
+  resetImageDialog();
   elements.imageDialogTitle.textContent = "Insert image";
   elements.imageDropzoneLabel.textContent = "Choose an image or drop it here";
   elements.imageSave.textContent = "Insert";
@@ -765,7 +765,7 @@ function applyView(view: ViewMode, { persist = false }: { persist?: boolean } = 
   elements.workspace.dataset.view = currentView;
 
   for (const button of elements.viewButtons) {
-    button.setAttribute("aria-pressed", String(button.dataset.v152iew === currentView));
+    button.setAttribute("aria-pressed", String(button.dataset.view === currentView));
   }
 
   updateFormatButtons();
@@ -776,7 +776,7 @@ function applyView(view: ViewMode, { persist = false }: { persist?: boolean } = 
     } catch (error) {
       console.warn("Markup: could not save the view preference.", error);
     }
-  }                                                
+  }
 
   if (currentView !== "preview" && editor) {
     window.requestAnimationFrame(() => editor?.refresh());
@@ -826,7 +826,6 @@ function loadActiveDocument({ focus = false }: { focus?: boolean } = {}) {
 
   if (focus && editor && currentView !== "preview") {
     editor.focus();
-    // CodeMirror put
     editor.resetScroll();
   }
 }
