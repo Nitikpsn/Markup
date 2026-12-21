@@ -20,7 +20,7 @@ const IMAGE_SOURCE =
   "!\\[((?:\\\\.|[^\\]\\\\])*)\\]\\(\\s*(<[^>\\n]*>|[^)\\s]+)(?:\\s+(\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'))?\\s*\\)(?:\\{([^{}\\n]*)\\})?";
 const IMAGE_GLOBAL = new RegExp(IMAGE_SOURCE, "g");
 const IMAGE_START = new RegExp(`^${IMAGE_SOURCE}`);
-                        
+
 const ASSET_SCHEME = "markup-asset://";
 const ASSET_ID = /^[A-Za-z0-9-]+$/;
 const WIDTH_ATTRIBUTE = /(?:^|\s)width[ \t]*=[ \t]*(\d{1,3})%(?=\s|$)/;
@@ -256,7 +256,7 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function createImageExtension(nextIndex: () => number): MarkedExtension {
+export function createImageExtension(): MarkedExtension {
   return {
     extensions: [
       {
@@ -279,19 +279,18 @@ export function createImageExtension(nextIndex: () => number): MarkedExtension {
             src: match.src,
             title: match.title,
             width: match.width,
-            index: nextIndex(),
             tokens: [],
           };
         },
         renderer(token: Tokens.Generic) {
-          const index = token.index as number;
           const alt = token.alt as string;
           const src = token.src as string;
           const title = token.title as string;
           const width = token.width as number | null;
+          const raw = token.raw as string;
           const assetId = parseAssetId(src);
 
-          let attributes = `data-image-index="${index}" alt="${escapeHtml(alt)}"`;
+          let attributes = `data-image-raw="${escapeHtml(raw)}" alt="${escapeHtml(alt)}"`;
           if (assetId) {
             attributes += ` data-markup-asset="${escapeHtml(assetId)}"`;
           } else {
